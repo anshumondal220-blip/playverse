@@ -149,9 +149,15 @@ export default function Profile() {
     <div className="space-y-5">
       <section className="card overflow-hidden">
         <div
-          className="h-24 sm:h-28"
+          className="relative grid h-24 place-items-center sm:h-28"
           style={{ background: "linear-gradient(120deg, rgba(139,92,246,0.55), rgba(34,211,238,0.35) 60%, rgba(245,158,11,0.3))" }}
-        />
+        >
+          {isSelf && (
+            <p className="select-none text-[11px] font-semibold uppercase tracking-[0.28em] text-white/85 drop-shadow-sm">
+              made by Anshu❤️
+            </p>
+          )}
+        </div>
         <div className="px-5 pb-5">
           <div className="-mt-10 flex flex-col gap-4 sm:flex-row sm:items-end">
             <div className="rounded-full ring-4" style={{ width: 84, height: 84, ["--tw-ring-color" as any]: "var(--bg-soft)" }}>
