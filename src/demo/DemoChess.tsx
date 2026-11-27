@@ -44,25 +44,31 @@ export default function DemoChess() {
   const [history, setHistory] = useState<{ san: string; color: "w" | "b" }[]>([]);
   const [playerColor, setPlayerColor] = useState<"w" | "b">("w");
   const [clocks, setClocks] = useState({ w: 600_000, b: 600_000 });
+  const [timed, setTimed] = useState(true);
   const [active, setActive] = useState(false);
   const [thinking, setThinking] = useState(false);
   const playerColorRef = useRef<"w" | "b">("w");
   const difficultyRef = useRef<ChessDifficulty>("medium");
   difficultyRef.current = difficulty;
   const endedRef = useRef(false);
+  const activeRef = useRef(false);
+  const clocksRef = useRef({ w: 600_000, b: 600_000 });
   const minutesRef = useRef(10);
   const setModeRef = useRef<"bot" | "local">("bot");
 
   const turn = useMemo(() => new Chess(fen).turn(), [fen]);
   const myTurn = turn === playerColor;
+  const turnRef = useRef<"w" | "b">("w");
+  turnRef.current = turn;
   const opponentName = `Computer (${difficulty})`;
 
   const finish = (winner: "w" | "b" | null, reason: string) => {
     if (endedRef.current) return;
     endedRef.current = true;
+    activeRef.current = false;
     setActive(false);
     setThinking(false);
-    const outcome = winner === null ? "draw" : winner === playerColor ? "win" : "loss";
+    const outcome = winner === null ? "draw" : winner === playerColorRef.current ? "win" : "loss";
     setResult({ winner, reason, outcome });
     if (profile && setModeRef.current === "bot") {
       recordMatch({ game: "chess", mode: "bot", outcome, opponent: `Computer (${difficultyRef.current})` });
@@ -83,7 +89,7 @@ export default function DemoChess() {
   const botMove = () => {
     setThinking(true);
     window.setTimeout(() => {
-      if (!active) { setThinking(false); return; }
+      if (!activeRef.current) { setThinking(false); return; }
       const chess = chessRef.current;
       if (chess.isGameOver()) { setThinking(false); evaluateEnd(); return; }
       const best = chooseChessMove(chess.fen(), difficultyRef.current);
@@ -125,7 +131,12 @@ export default function DemoChess() {
     setFen(chessRef.current.fen());
     setHistory([]);
     setResult(null);
-    setClocks({ w: minutes * 60_000, b: minutes * 60_000 });
+    const clockMs = minutes * 60_000;
+    clocksRef.current = { w: clockMs, b: clockMs };
+    setClocks(clocksRef.current);
+    setTimed(clockMs > 0);
+    turnRef.current = "w";
+    activeRef.current = true;
     setActive(true);
     setScreen("game");
     if (nextMode === "bot" && playerColorRef.current === "b") botMove();
@@ -139,7 +150,32 @@ export default function DemoChess() {
     setHistory((prev) => prev.slice(0, Math.max(0, prev.length - 2)));
   };
 
+  useEffect(() => {
+    if (!active || result || !timed) return;
+    let last = Date.now();
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      const elapsed = now - last;
+      last = now;
+      const side = turnRef.current;
+      const next = Math.max(0, clocksRef.current[side] - elapsed);
+      clocksRef.current = { ...clocksRef.current, [side]: next };
+      setClocks(clocksRef.current);
+      if (next === 0) finish(side === "w" ? "b" : "w", "timeout");
+    }, 200);
+    return () => window.clearInterval(timer);
+  }, [active, result, timed, turn]);
+
   const resign = () => { if (active) finish(playerColorRef.current === "w" ? "b" : "w", "resignation"); };
+
+  // Leaving an unfinished game stops the clock and never records a result.
+  const leaveGame = () => {
+    endedRef.current = true;
+    activeRef.current = false;
+    setActive(false);
+    setThinking(false);
+    setScreen("lobby");
+  };
 
   if (tab === "online") {
     return (
@@ -159,7 +195,7 @@ export default function DemoChess() {
     return (
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-2">
-          <button className="btn btn-ghost !text-xs" onClick={() => setScreen("lobby")}>
+          <button className="btn btn-ghost !text-xs" onClick={leaveGame}>
             <ArrowLeft size={14} /> Back to home
           </button>
           <span className="chip"><Bot size={11} /> vs Computer</span>
@@ -173,18 +209,22 @@ export default function DemoChess() {
                 <p className="text-sm font-semibold">{opponentName}</p>
                 <p className="text-[11px] muted">{topColor === "w" ? "White" : "Black"} · to move</p>
               </div>
-              <div className="rounded-lg px-2.5 py-1 font-mono text-sm font-semibold" style={{ background: "var(--surface-strong)", border: "1px solid var(--border)" }}>
-                {formatClock(clocks[topColor])}
-              </div>
+              {timed && (
+                <div className="rounded-lg px-2.5 py-1 font-mono text-sm font-semibold" style={{ background: "var(--surface-strong)", border: "1px solid var(--border)" }}>
+                  {formatClock(clocks[topColor])}
+                </div>
+              )}
             </div>
             <div className="my-2.5">
               <ChessBoard fen={fen} orientation={playerColor} interactive={active && !result && myTurn} onMove={handleMove} />
             </div>
             <div className="flex items-center gap-3">
-              <div className="rounded-xl border px-3 py-2" style={{ borderColor: "var(--border)" }}>
-                <p className="text-[10px] uppercase tracking-wider muted">Your clock</p>
-                <p className="font-display text-lg font-bold leading-none">{formatClock(clocks[playerColor])}</p>
-              </div>
+              {timed && (
+                <div className="rounded-xl border px-3 py-2" style={{ borderColor: "var(--border)" }}>
+                  <p className="text-[10px] uppercase tracking-wider muted">Your clock</p>
+                  <p className="font-display text-lg font-bold leading-none">{formatClock(clocks[playerColor])}</p>
+                </div>
+              )}
               <div className="ml-auto flex gap-2">
                 <button className="btn btn-outline !p-2.5" onClick={undo} disabled={!history.length || !!result}><Undo2 size={15} /></button>
                 <button className="btn btn-danger !p-2.5" onClick={resign} disabled={!active || !!result}><Flag size={15} /></button>
@@ -210,7 +250,7 @@ export default function DemoChess() {
               </div>
             </div>
             <div className="card card-pad space-y-2">
-              <button className="btn btn-outline w-full" onClick={() => setScreen("lobby")}><RotateCcw size={15} /> New game</button>
+              <button className="btn btn-outline w-full" onClick={leaveGame}><RotateCcw size={15} /> New game</button>
             </div>
             <p className="px-1 text-[11px] leading-relaxed muted">
               Undo works offline, including taking back the computer's reply. Rated online matches lock every move once played.
@@ -218,7 +258,7 @@ export default function DemoChess() {
           </aside>
         </div>
 
-        <Modal open={!!result} onClose={() => setScreen("lobby")} title={result?.outcome === "win" ? "Victory!" : result?.outcome === "loss" ? "Defeat" : "Draw"}>
+        <Modal open={!!result} onClose={leaveGame} title={result?.outcome === "win" ? "Victory!" : result?.outcome === "loss" ? "Defeat" : "Draw"}>
           <div className="text-center">
             <div className="mx-auto mb-3 grid h-16 w-16 place-items-center rounded-2xl" style={{ background: "var(--accent-soft)" }}>
               <Trophy size={28} style={{ color: result?.outcome === "win" ? "var(--success)" : "var(--muted)" }} />
@@ -227,7 +267,7 @@ export default function DemoChess() {
             <p className="mt-1 text-sm muted capitalize">by {result?.reason}</p>
             <div className="mt-4 grid grid-cols-2 gap-2">
               <button className="btn btn-primary" onClick={() => startGame(tab)}><RotateCcw size={15} /> Rematch</button>
-              <button className="btn btn-outline" onClick={() => setScreen("lobby")}>Lobby</button>
+              <button className="btn btn-outline" onClick={leaveGame}>Lobby</button>
             </div>
           </div>
         </Modal>

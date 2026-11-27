@@ -131,7 +131,7 @@ export default function DemoLudo() {
       game: "ludo",
       mode: "bot",
       outcome: state.winnerSeat === mySeat ? "win" : "loss",
-      opponent: state.players[state.winnerSeat]?.name ?? "Computer",
+      opponent: `Computer (${difficultyRef.current})`,
     });
   }, [state?.phase, state?.winnerSeat, profile, recordMatch]);
 
