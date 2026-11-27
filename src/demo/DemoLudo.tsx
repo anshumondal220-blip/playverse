@@ -27,6 +27,7 @@ export default function DemoLudo() {
   const [result, setResult] = useState<{ winnerName: string; outcome: "win" | "loss" } | null>(null);
   const [screen, setScreen] = useState<"lobby" | "game">("lobby");
   const recordedRef = useRef(false);
+  const rollTimer = useRef<number | null>(null);
   const difficultyRef = useRef<Difficulty>("medium");
   difficultyRef.current = difficulty;
 
@@ -38,7 +39,31 @@ export default function DemoLudo() {
     return legalMoves(state);
   }, [state, mySeat]);
 
+  useEffect(() => () => { if (rollTimer.current) window.clearTimeout(rollTimer.current); }, []);
+
+  function rollMyDice() {
+    if (!state || state.turn !== mySeat || state.phase !== "roll" || rolling) return;
+    setRolling(true);
+    rollTimer.current = window.setTimeout(() => {
+      setState((prev) => {
+        if (!prev || prev.turn !== mySeat || prev.phase !== "roll") return prev;
+        return rollDice(prev);
+      });
+      setRolling(false);
+    }, 450);
+  }
+
+  function pickToken(token: number) {
+    setState((prev) => {
+      if (!prev || prev.turn !== mySeat || prev.phase !== "move") return prev;
+      if (!legalMoves(prev).includes(token)) return prev;
+      return applyMove(prev, token);
+    });
+  }
+
   function startGame() {
+    if (rollTimer.current) window.clearTimeout(rollTimer.current);
+    setRolling(false);
     const colors = ludoSeating(4);
     const me = { id: "me", name: "You", color: colors[0], isBot: false };
     const computerPlayers = Array.from({ length: bots }).map((_, i) => ({
@@ -90,16 +115,18 @@ export default function DemoLudo() {
   useEffect(() => { if (state?.dice != null) setDiceShown(state.dice); }, [state?.dice]);
 
   useEffect(() => {
-    if (!state || state.phase !== "over" || !state.winnerSeat || state.winnerSeat === 0) return;
-    const winnerSeat = state.winnerSeat ?? 0;
-    const outcome: "win" | "loss" = winnerSeat === mySeat ? "win" : "loss";
-    setResult({ winnerName: state.players[winnerSeat]?.name ?? "Player", outcome });
+    if (!state || state.phase !== "over" || state.winnerSeat == null) return;
+    const winnerSeat = state.winnerSeat;
+    setResult({
+      winnerName: state.players[winnerSeat]?.name ?? "Player",
+      outcome: winnerSeat === mySeat ? "win" : "loss",
+    });
   }, [state?.phase, state?.winnerSeat]);
 
   useEffect(() => {
     if (!state || state.phase !== "over" || state.winnerSeat == null || recordedRef.current) return;
-    recordedRef.current = true;
     if (!profile) return;
+    recordedRef.current = true;
     recordMatch({
       game: "ludo",
       mode: "bot",
@@ -135,7 +162,7 @@ export default function DemoLudo() {
 
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
           <div className="mx-auto w-full max-w-[560px]">
-            <LudoBoard state={state} mySeat={mySeat} movable={movable} onToken={(t) => {}} />
+            <LudoBoard state={state} mySeat={mySeat} movable={movable} onToken={pickToken} />
           </div>
 
           <aside className="space-y-3">
@@ -156,7 +183,11 @@ export default function DemoLudo() {
                   </p>
                 </div>
               </div>
-              <button className="btn btn-primary mt-3 w-full" onClick={() => {}} disabled>
+              <button
+                className="btn btn-primary mt-3 w-full"
+                onClick={rollMyDice}
+                disabled={!isMyTurn || state.phase !== "roll" || rolling}
+              >
                 {rolling ? <RotateCcw size={15} className="animate-spin" /> : <Dices size={16} />}
                 Roll
               </button>
