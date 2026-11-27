@@ -18,6 +18,7 @@ import { ChessBoard } from "../components/ChessBoard";
 import { LudoBoard, LUDO_HEX } from "../components/LudoBoard";
 import { Dice } from "../components/Dice";
 import { Avatar, Modal, Spinner } from "../components/ui";
+import { formatClock } from "../lib/format";
 import { useToast } from "../lib/toast";
 import { useAuth } from "./auth";
 import { AVATAR_IDS } from "../../shared/constants";
@@ -283,7 +284,7 @@ export default function OnlineGame({ game }: { game: OnlineGameKind }) {
             </div>
             <p className="text-xs muted">
               {game === "chess"
-                ? "You play white. The board starts as soon as your friend joins."
+                ? "You play white with a 10-minute clock. The board starts as soon as your friend joins."
                 : "Pick the table size, then start once your friends are seated."}
             </p>
             {game === "ludo" && (
@@ -422,6 +423,22 @@ function SeatList({ room }: { room: RoomView }) {
   );
 }
 
+function ClockBadge({ ms, active }: { ms: number; active: boolean }) {
+  const low = ms < 20_000;
+  return (
+    <span
+      className="rounded-lg px-2 py-1 font-mono text-sm font-semibold tabular-nums"
+      style={{
+        background: active ? "var(--accent)" : "var(--surface-strong)",
+        color: low ? "var(--danger)" : active ? "#fff" : "var(--text)",
+        border: "1px solid var(--border)",
+      }}
+    >
+      {formatClock(ms)}
+    </span>
+  );
+}
+
 function ChessTable({ room, onAction, onLeave, onCopy, copied }: TableProps) {
   const state = room.chess!;
   const myColor = seatColor(room.seat);
@@ -433,6 +450,29 @@ function ChessTable({ room, onAction, onLeave, onCopy, copied }: TableProps) {
   const result = state.result;
   const waiting = room.status === "waiting";
   const myRematch = !!state.rematch[room.seat];
+  const showClock = room.status !== "waiting";
+
+  // The server says how much time is left right now; between polls we tick the
+  // side to move down ourselves so the clock visibly runs.
+  const [now, setNow] = useState(() => Date.now());
+  const anchor = useMemo(
+    () => ({ at: Date.now(), clocks: state.clocks ?? { w: 0, b: 0 } }),
+    // A fresh poll restarts the anchor from the server's authoritative numbers.
+    [state.clocks, room.seq],
+  );
+  const clocks = useMemo(() => {
+    const next = { ...anchor.clocks };
+    if (room.status === "playing") {
+      next[state.turn] = Math.max(0, next[state.turn] - Math.max(0, now - anchor.at));
+    }
+    return next;
+  }, [anchor, now, room.status, state.turn]);
+
+  useEffect(() => {
+    if (!showClock || room.status !== "playing") return;
+    const timer = window.setInterval(() => setNow(Date.now()), 250);
+    return () => window.clearInterval(timer);
+  }, [showClock, room.status]);
 
   const statusLine =
     room.status === "over"
@@ -461,7 +501,12 @@ function ChessTable({ room, onAction, onLeave, onCopy, copied }: TableProps) {
                 {opponentColor === "w" ? "White" : "Black"} · {opponent ? (state.turn === opponentColor ? "to move" : "waiting") : "not joined yet"}
               </p>
             </div>
-            {!opponent && <span className="ml-auto text-[11px] muted">seat open</span>}
+            <div className="ml-auto flex items-center gap-2">
+              {!opponent && <span className="text-[11px] muted">seat open</span>}
+              {showClock && (
+                <ClockBadge ms={clocks[opponentColor]} active={room.status === "playing" && state.turn === opponentColor} />
+              )}
+            </div>
           </div>
 
           <div className="my-2.5">
@@ -481,9 +526,12 @@ function ChessTable({ room, onAction, onLeave, onCopy, copied }: TableProps) {
                 {myColor === "w" ? "White" : "Black"} · {myTurn ? "to move" : "waiting"}
               </p>
             </div>
-            <span className="ml-auto rounded-lg px-2 py-1 text-[11px] font-semibold" style={{ background: "var(--surface-strong)", border: "1px solid var(--border)" }}>
-              {statusLine}
-            </span>
+            <div className="ml-auto flex items-center gap-2">
+              {showClock && <ClockBadge ms={clocks[myColor]} active={myTurn} />}
+              <span className="rounded-lg px-2 py-1 text-[11px] font-semibold" style={{ background: "var(--surface-strong)", border: "1px solid var(--border)" }}>
+                {statusLine}
+              </span>
+            </div>
           </div>
         </div>
 
@@ -523,7 +571,7 @@ function ChessTable({ room, onAction, onLeave, onCopy, copied }: TableProps) {
           </div>
 
           <p className="px-1 text-[11px] leading-relaxed muted">
-            Every move is validated on the server, so the board is identical for both players. Refreshing the page keeps your seat.
+            Every move is validated on the server, so the board is identical for both players. Each side gets 10 minutes — run out and you lose on time. Refreshing the page keeps your seat.
           </p>
         </aside>
       </div>

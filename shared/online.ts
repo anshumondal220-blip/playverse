@@ -18,6 +18,10 @@ export interface ChessRoomState {
   moves: { san: string; color: "w" | "b" }[];
   turn: "w" | "b";
   result: { winner: "w" | "b" | null; reason: string } | null;
+  /** Remaining time per side in ms, already discounted for the current turn. */
+  clocks: { w: number; b: number };
+  /** Server timestamp (ms) when the side to move started thinking, null when paused. */
+  turnStartedAt: number | null;
   /** Rematch votes, indexed by seat. */
   rematch: boolean[];
 }

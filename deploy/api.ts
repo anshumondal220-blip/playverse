@@ -37,6 +37,10 @@ interface StoredChess {
   fen: string;
   moves: { san: string; color: ChessColor }[];
   result: ChessResult | null;
+  /** Remaining time per side in ms at `turnStartedAt`. */
+  clocks: { w: number; b: number };
+  /** When the side to move started their turn, or null while the clock is paused. */
+  turnStartedAt: number | null;
   rematch: boolean[];
 }
 interface StoredRoom {
@@ -54,6 +58,8 @@ interface StoredRoom {
 }
 
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+/** Online chess gives each side ten minutes; run out and the game ends. */
+const CHESS_CLOCK_MS = 10 * 60 * 1000;
 const PRESENCE_MS = 12_000;
 const TOUCH_MS = 8_000;
 const ROOM_TTL_MS = 12 * 60 * 60 * 1000;
@@ -122,10 +128,20 @@ async function loadRoom(db: D1Database, code: string): Promise<StoredRoom | null
   const row = await db.prepare("SELECT data FROM rooms WHERE code = ?").bind(code).first<{ data: string }>();
   if (!row) return null;
   try {
-    return JSON.parse(row.data) as StoredRoom;
+    const room = JSON.parse(row.data) as StoredRoom;
+    normalizeClocks(room);
+    return room;
   } catch {
     return null;
   }
+}
+
+/** Rooms created before the clock existed get one the next time they are read. */
+function normalizeClocks(room: StoredRoom): void {
+  const chessState = room.chess;
+  if (!chessState || chessState.clocks) return;
+  chessState.clocks = { w: CHESS_CLOCK_MS, b: CHESS_CLOCK_MS };
+  chessState.turnStartedAt = room.status === "playing" ? Date.now() : null;
 }
 
 async function saveRoom(db: D1Database, room: StoredRoom, expectedSeq: number): Promise<boolean> {
@@ -161,8 +177,39 @@ function chessColor(seat: number): ChessColor {
   return seat === 0 ? "w" : "b";
 }
 
-function newChessState(): StoredChess {
-  return { fen: new Chess().fen(), moves: [], result: null, rematch: [false, false] };
+function newChessState(running: boolean): StoredChess {
+  return {
+    fen: new Chess().fen(),
+    moves: [],
+    result: null,
+    clocks: { w: CHESS_CLOCK_MS, b: CHESS_CLOCK_MS },
+    turnStartedAt: running ? Date.now() : null,
+    rematch: [false, false],
+  };
+}
+
+/** Has the side to move already burned through their remaining time? */
+function clockExpired(room: StoredRoom, now = Date.now()): boolean {
+  const chessState = room.chess;
+  if (!chessState || room.status !== "playing" || chessState.turnStartedAt == null) return false;
+  const side = new Chess(chessState.fen).turn();
+  const elapsed = Math.max(0, now - chessState.turnStartedAt);
+  return chessState.clocks[side] - elapsed <= 0;
+}
+
+/** Turn a finished clock into a result. Returns true when the game just ended on time. */
+function expireClock(room: StoredRoom, now = Date.now()): boolean {
+  const chessState = room.chess;
+  if (!chessState || room.status !== "playing" || chessState.turnStartedAt == null) return false;
+  const side = new Chess(chessState.fen).turn();
+  const elapsed = Math.max(0, now - chessState.turnStartedAt);
+  const remaining = chessState.clocks[side] - elapsed;
+  if (remaining > 0) return false;
+  chessState.clocks[side] = 0;
+  chessState.turnStartedAt = null;
+  chessState.result = { winner: side === "w" ? "b" : "w", reason: "timeout" };
+  room.status = "over";
+  return true;
 }
 
 function chessResult(chess: Chess): ChessResult | null {
@@ -174,6 +221,25 @@ function chessResult(chess: Chess): ChessResult | null {
   if (chess.isDraw()) return { winner: null, reason: "fifty-move rule" };
   return { winner: null, reason: "game over" };
 }
+
+function chessView(chessState: StoredChess, status: RoomStatus, now: number): ChessShape {
+  const turn = new Chess(chessState.fen).turn();
+  const clocks = { ...chessState.clocks };
+  if (status === "playing" && chessState.turnStartedAt != null) {
+    clocks[turn] = Math.max(0, clocks[turn] - Math.max(0, now - chessState.turnStartedAt));
+  }
+  return {
+    fen: chessState.fen,
+    moves: chessState.moves,
+    turn,
+    result: chessState.result,
+    clocks,
+    turnStartedAt: status === "playing" ? chessState.turnStartedAt : null,
+    rematch: chessState.rematch,
+  };
+}
+
+type ChessShape = NonNullable<RoomView["chess"]>;
 
 function joinedSeats(room: StoredRoom): number[] {
   return room.seats.map((seat, index) => (seat ? index : -1)).filter((index) => index >= 0);
@@ -197,10 +263,16 @@ function applyAction(room: StoredRoom, seat: number, action: RoomAction): void {
     const chessState = room.chess;
     if (!chessState) throw new ApiError(409, "This room has no chess game.");
 
+    // A player who ran out of time cannot move or resign out of it.
+    if (action.type !== "rematch" && expireClock(room, now)) return;
+
     if (action.type === "move") {
       if (room.status !== "playing") throw new ApiError(409, "This game is not running.");
       const chess = new Chess(chessState.fen);
       if (chess.turn() !== chessColor(seat)) throw new ApiError(409, "It is not your turn.");
+      const mover = chess.turn();
+      const spent = chessState.turnStartedAt == null ? 0 : Math.max(0, now - chessState.turnStartedAt);
+      chessState.clocks[mover] = Math.max(0, chessState.clocks[mover] - spent);
       let move;
       try {
         move = chess.move({ from: action.from, to: action.to, promotion: (action.promotion as "q" | "r" | "b" | "n") ?? "q" });
@@ -211,12 +283,14 @@ function applyAction(room: StoredRoom, seat: number, action: RoomAction): void {
       chessState.moves = [...chessState.moves, { san: move.san, color: move.color }];
       chessState.result = chessResult(chess);
       if (chessState.result) room.status = "over";
+      chessState.turnStartedAt = room.status === "playing" ? now : null;
       return;
     }
 
     if (action.type === "resign") {
       if (room.status !== "playing") throw new ApiError(409, "This game is not running.");
       room.status = "over";
+      chessState.turnStartedAt = null;
       chessState.result = { winner: chessColor(seat) === "w" ? "b" : "w", reason: "resignation" };
       return;
     }
@@ -226,7 +300,7 @@ function applyAction(room: StoredRoom, seat: number, action: RoomAction): void {
       chessState.rematch[seat] = true;
       const waiting = joinedSeats(room).every((index) => chessState.rematch[index]);
       if (waiting) {
-        room.chess = newChessState();
+        room.chess = newChessState(true);
         room.status = "playing";
       }
       return;
@@ -296,15 +370,7 @@ function view(room: StoredRoom, seat: number): RoomView {
           }
         : null,
     ),
-    chess: room.chess
-      ? {
-          fen: room.chess.fen,
-          moves: room.chess.moves,
-          turn: new Chess(room.chess.fen).turn(),
-          result: room.chess.result,
-          rematch: room.chess.rematch,
-        }
-      : null,
+    chess: room.chess ? chessView(room.chess, room.status, now) : null,
     ludo: room.ludo,
     seq: room.seq,
     serverNow: now,
@@ -343,7 +409,7 @@ async function createRoom(db: D1Database, request: Request): Promise<Response> {
     createdAt: now,
     updatedAt: now,
     seats: game === "chess" ? [host, null] : [host, ...Array(maxPlayers - 1).fill(null)],
-    chess: game === "chess" ? newChessState() : null,
+    chess: game === "chess" ? newChessState(false) : null,
     ludo: null,
   };
 
@@ -386,7 +452,10 @@ async function joinRoom(db: D1Database, request: Request): Promise<Response> {
       avatar: account?.avatar ?? fallbackAvatar,
       seenAt: Date.now(),
     };
-    if (next.game === "chess" && next.seats.every(Boolean)) next.status = "playing";
+    if (next.game === "chess" && next.seats.every(Boolean)) {
+      next.status = "playing";
+      if (next.chess) next.chess.turnStartedAt = Date.now();
+    }
     return { token: next.seats[free]!.token, seat: free };
   });
   return json({ token: value.token, room: view(room, value.seat) });
@@ -404,15 +473,21 @@ async function readRoom(db: D1Database, request: Request): Promise<Response> {
   if (seat < 0) throw new ApiError(401, "You are not seated in that room.");
 
   const entry = room.seats[seat]!;
-  if (Date.now() - entry.seenAt > TOUCH_MS) {
+  const now = Date.now();
+  const touch = now - entry.seenAt > TOUCH_MS;
+  // Polling is how a flag falls: whoever reads a room first settles the clock.
+  const timeout = clockExpired(room, now);
+  if (touch || timeout) {
     try {
-      const { room: fresh } = await mutateRoom(db, code, (next) => {
+      const { room: fresh, value } = await mutateRoom(db, code, (next) => {
         const mine = seatIndex(next, token);
-        if (mine >= 0) next.seats[mine]!.seenAt = Date.now();
+        if (mine >= 0 && touch) next.seats[mine]!.seenAt = Date.now();
+        return expireClock(next);
       });
+      if (value) await finalizeRoom(db, code);
       return json(view(fresh, seat));
     } catch {
-      // Presence updates are best effort — fall through to the plain read.
+      // Presence and flag updates are best effort — fall through to the plain read.
     }
   }
   return json(view(room, seat));
