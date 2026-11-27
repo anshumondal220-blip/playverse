@@ -8,6 +8,7 @@
     "dev:server": "bun --hot server/index.ts",
     "dev:web": "vite --host 127.0.0.1",
     "build": "tsc -p tsconfig.json --noEmit && vite build",
+    "build:demo": "bun deploy/build-demo.ts",
     "start": "NODE_ENV=production bun server/index.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
